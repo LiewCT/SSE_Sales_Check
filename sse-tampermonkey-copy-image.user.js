@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SSE Group - Copy South City Variants as Image
 // @namespace    https://ssegroup.com.my/
-// @version      1.2.0
+// @version      1.2.1
 // @description  Select and copy South City product variant columns as PNG
 // @match        https://ssegroup.com.my/dealers/orders/new*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js
@@ -56,7 +56,11 @@
                 initializedRows.add(row);
 
                 const quantity = row.cells[5]?.textContent.trim().toLowerCase();
-                if (!quantity.includes('0')) selectedRows.add(row);
+                const isOutOfStock = quantity === '0' || quantity === 'no stock';
+
+                if (!isOutOfStock) {
+                    selectedRows.add(row);
+                }
 
                 row.style.cursor = 'pointer';
                 row.title = 'Click to select or deselect this row';
