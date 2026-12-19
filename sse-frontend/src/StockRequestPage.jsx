@@ -305,7 +305,7 @@ export default function StockRequestPage({apiBaseUrl,onBack}){
 
   const openRequestDetails=async item=>{
     if(!item.recordId)return;
-    const detailWindow=window.open("","_blank");
+    const detailWindow = window.open("about:blank", "_blank");
     if(!detailWindow){window.alert("Please allow pop-ups to check the stock request.");return;}
     detailWindow.opener=null;
     writeRequestTab(detailWindow,`Request ${item.number}`,`<main class="request-detail-page"><div class="request-detail-message">Loading request...</div></main>`);
