@@ -570,6 +570,70 @@ def combine_orders():
         app.logger.exception("Combine order failed")
         return jsonify({"error":"Unable to safely combine the orders.","details":str(error),"completed_items":completed_items,"source_removed":False,"target_updated":completed_items>0}),500
 
+@app.route("/remove-product",methods=["POST"])
+def remove_product():
+    body=request.get_json(silent=True)
+    if not isinstance(body,dict):return jsonify({"error":"JSON body is required."}),400
+    sale_id=str(body.get("source_sale_id") or "").strip()
+    product_id=str(body.get("source_product_id") or "").strip()
+    record_id=str(body.get("source_record_id") or "").strip()
+    item_id=str(body.get("source_item_id") or "").strip()
+    if not sale_id.isdigit() or not product_id.isdigit() or not item_id:return jsonify({"error":"Valid sale, product and item IDs are required."}),400
+    try:
+        expected_quantity=float(body.get("expected_quantity"))
+        expected_count=int(body.get("expected_item_count"))
+        if not 0<expected_quantity<float("inf") or expected_count<1:raise ValueError()
+    except(TypeError,ValueError,OverflowError):
+        return jsonify({"error":"Invalid quantity or item count."}),400
+
+    session=build_sse_session()
+    headers=build_sse_headers(f"https://ssegroup.com.my/approvals/{sale_id}")
+    json_headers={**headers,"Content-Type":"application/json","Accept":"application/json, text/plain, */*"}
+    mutation_started=False
+
+    try:
+        metadata=request_pending_order_metadata(session,headers)
+        if sale_id not in metadata:return jsonify({"error":"Order could not be verified as pending."}),409
+
+        _,records=request_sale(session,sale_id,headers)
+        item,items=find_order_item(records,product_id,record_id)
+
+        if not item or item["id"]!=item_id:return jsonify({"error":"Product no longer exists. Refresh and try again."}),409
+        if len(items)!=len(records) or len(items)!=expected_count or item["qty"]!=expected_quantity:return jsonify({"error":"Order has changed. Refresh and try again."}),409
+        if sum(i["product_id"]==product_id for i in items)!=1:return jsonify({"error":"Duplicate product IDs detected. Cannot safely remove this product."}),409
+
+        order_removed=len(items)==1
+        mutation_started=True
+
+        if order_removed:
+            response=session.put(f"{SSE_SALES_URL}/{sale_id}/reject-with-proforma",headers=json_headers,json={},timeout=REQUEST_TIMEOUT_SECONDS)
+        else:
+            response=session.delete(f"{SSE_SALES_URL}/{sale_id}/records/{product_id}/remove",headers=json_headers,json={},timeout=REQUEST_TIMEOUT_SECONDS)
+
+        data=parse_sse_json_response(response)
+        if not response_status_is_success(data):
+            return jsonify({"error":data.get("message") or "SSE rejected the product removal."}),502
+
+        warning=""
+        try:
+            with get_database_connection() as connection:
+                if order_removed:
+                    connection.execute("DELETE FROM packaging_status WHERE order_id=?",(sale_id,))
+                else:
+                    connection.execute("DELETE FROM packaging_status WHERE order_id=? AND item_id=?",(sale_id,item["id"]))
+        except sqlite3.Error:
+            app.logger.exception("Packaging cleanup failed")
+            warning="Product removed, but packaging status cleanup failed."
+
+        return jsonify({"status":True,"message":"Product removed successfully.","source_sale_id":sale_id,"source_order_removed":order_removed,"product_id":product_id,"product_code":item["code"],"quantity":item["qty"],"warning":warning})
+
+    except PermissionError as error:
+        return jsonify({"error":str(error)}),401
+    except(requests.RequestException,RuntimeError,KeyError,TypeError,ValueError):
+        app.logger.exception("Remove product failed")
+        message="Removal status is uncertain. Refresh before retrying." if mutation_started else "Unable to verify the product."
+        return jsonify({"error":message,"state_unknown":mutation_started}),502
+
 @app.route("/remove-order",methods=["POST"])
 def remove_order():
     body=request.get_json(silent=True)

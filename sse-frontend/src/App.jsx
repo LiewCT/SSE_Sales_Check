@@ -5,13 +5,14 @@ import PwaInstallButton from "./PwaInstallButton";
 import CreditNoteReport from "./CreditNoteReport";
 import OpenInvoice from "./OpenInvoice";
 import StockRequestPage from "./StockRequestPage";
-const API_BASE_URL = "https://sse-sales-check.onrender.com";
-// const API_BASE_URL = "http://localhost:5000";
+// const API_BASE_URL = "https://sse-sales-check.onrender.com";
+const API_BASE_URL = "http://localhost:5000";
 const APPROVALS_API_URL = `${API_BASE_URL}/approvals`;
 const PACKAGING_STATUS_API_URL = `${API_BASE_URL}/packaging-status`;
 const APPROVE_ORDER_API_URL = `${API_BASE_URL}/approve-order`;
 const COMBINE_ORDERS_API_URL = `${API_BASE_URL}/combine-orders`;
 const REMOVE_ORDER_API_URL = `${API_BASE_URL}/remove-order`;
+const REMOVE_PRODUCT_API_URL = `${API_BASE_URL}/remove-product`;
 const MOVE_PRODUCT_API_URL = `${API_BASE_URL}/move-product`;
 const POLL_INTERVAL_MS = 3000;
 const CARD_HEIGHT_PX = 450;
@@ -1007,7 +1008,7 @@ const playNotificationSound=useCallback(()=>{
     resetDragState();
   };
   useEffect(()=>{
-    if(!draggingOrderId)return undefined;
+    if(!draggingOrderId&&!draggingProduct)return undefined;
     const updateTrashProximity=event=>{
       const zone=trashZoneRef.current;
       if(!zone)return;
@@ -1021,7 +1022,7 @@ const playNotificationSound=useCallback(()=>{
     };
     window.addEventListener("dragover",updateTrashProximity,true);
     return()=>window.removeEventListener("dragover",updateTrashProximity,true);
-  },[draggingOrderId]);
+  },[draggingOrderId,draggingProduct]);
   const handleTrashDragOver=event=>{
     event.preventDefault();
     event.stopPropagation();
@@ -1038,6 +1039,15 @@ const playNotificationSound=useCallback(()=>{
   const handleTrashDrop=event=>{
     event.preventDefault();
     event.stopPropagation();
+    const productDrag=readDraggedProduct(event.dataTransfer);
+    if(productDrag||Array.from(event.dataTransfer.types).includes("application/x-sale-product")){
+      const current=getDraggedProductState(productDrag);
+      resetDragState();
+      if(!current)return;
+      setRemoveError("");
+      setRemoveDialog({...current.sourceOrder,product:current.item});
+      return;
+    }
     const orderId=event.dataTransfer.getData("application/x-sale-order-id")||event.dataTransfer.getData("text/plain")||draggingOrderId;
     const order=ordersRef.current.find(item=>item.id===orderId);
     resetDragState();
@@ -1174,20 +1184,32 @@ const playNotificationSound=useCallback(()=>{
     setOrders(nextOrders);
   };
   const confirmRemoveOrder=async()=>{
-    if(!removeDialog||isRemoving)return;
-    const latestOrder=ordersRef.current.find(order=>order.id===removeDialog.id)||removeDialog;
+    if(!removeDialog||isRemovingRef.current)return;
+    const latestOrder=ordersRef.current.find(order=>order.id===removeDialog.id);
+    if(!latestOrder){setRemoveError("Order is no longer available.");return;}
+    const isProduct=Boolean(removeDialog.product);
+    const product=isProduct?latestOrder.items.find(item=>item.itemId===removeDialog.product.itemId):null;
+    if(isProduct&&!product){setRemoveError("Product is no longer available.");return;}
+    if(isProduct&&(product.quantity!==removeDialog.product.quantity||updatingItemKeysRef.current.has(product.storageKey))){setRemoveError("Product has changed or is being updated. Cancel and try again.");return;}
     setRemoveError("");
     setIsRemoving(true);
     isRemovingRef.current=true;
     try{
-      const response=await axios.post(REMOVE_ORDER_API_URL,{sale_id:String(latestOrder.id)});
+      const response=await axios.post(isProduct?REMOVE_PRODUCT_API_URL:REMOVE_ORDER_API_URL,isProduct?{
+        source_sale_id:String(latestOrder.id),
+        source_product_id:product.product_id,
+        source_record_id:product.record_id,
+        source_item_id:product.itemId,
+        source_product_ids:product.product_ids,
+        expected_quantity:product.quantity,
+        expected_item_count:removeDialog.items.length
+      }:{sale_id:String(latestOrder.id)});
       if(response.data?.status!==true)throw new Error(response.data?.message||"The server did not confirm the removal.");
-      removeOrderFromView(latestOrder.id);
+      if(!isProduct||response.data?.source_order_removed)removeOrderFromView(latestOrder.id);
       setRemoveDialog(null);
     }catch(error){
-      console.error("Cannot remove order",error);
       const data=error.response?.data;
-      setRemoveError(data?.error||data?.message||data?.details||error.message||"Unable to remove the order.");
+      setRemoveError(data?.error||data?.message||data?.details||error.message||"Unable to remove.");
     }finally{
       isRemovingRef.current=false;
       setIsRemoving(false);
@@ -1516,12 +1538,12 @@ const playNotificationSound=useCallback(()=>{
 
   return (
     <div
-      className={`page packaging-page ${draggingOrderId?"trash-mode":""} ${draggingProduct?"product-drag-mode":""} ${trashProximity>0.12?"trash-near":""}`}
+      className={`page packaging-page ${draggingOrderId||draggingProduct?"trash-mode":""} ${draggingProduct?"product-drag-mode":""} ${trashProximity>0.12?"trash-near":""}`}
       style={{paddingLeft:`${pageLeftPadding}px`,"--trash-proximity":trashProximity}}
     >
       <div
         ref={trashZoneRef}
-        className={`trash-drop-zone ${draggingOrderId?"visible":""} ${isTrashDragOver?"ready":""}`}
+        className={`trash-drop-zone ${draggingOrderId||draggingProduct?"visible":""} ${isTrashDragOver?"ready":""}`}
         style={{"--trash-glow-alpha":trashGlowAlpha,"--trash-glow-soft":trashGlowSoft,"--trash-glow-size":trashGlowSize}}
         onDragOver={handleTrashDragOver}
         onDragLeave={handleTrashDragLeave}
@@ -1598,8 +1620,11 @@ const playNotificationSound=useCallback(()=>{
           <div className="remove-modal-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-2 6h10l-.8 11H7.8L7 9Zm3 2v7h2v-7h-2Zm4 0v7h2v-7h-2Z"/></svg>
           </div>
-          <h3 id="remove-order-title">Remove Order?</h3>
-          <p>Order <strong>{removeDialog.id}</strong> from <strong>{removeDialog.name}</strong> will be rejected and removed.</p>
+          <h3 id="remove-order-title">{removeDialog.product?"Remove Product?":"Remove Order?"}</h3>
+          {removeDialog.product?
+            <p>Remove <strong>{removeDialog.product.product_code}</strong> (Qty: {removeDialog.product.quantity}) from Order <strong>{removeDialog.id}</strong>? {removeDialog.items.length===1?"This is the last product. The order will also be rejected.":""}</p>:
+            <p>Order <strong>{removeDialog.id}</strong> from <strong>{removeDialog.name}</strong> will be rejected and removed.</p>
+          }
           {removeError&&<div className="remove-error">{removeError}</div>}
           <div className="remove-actions">
             <button type="button" className="remove-cancel" disabled={isRemoving} onClick={()=>{setRemoveDialog(null);setRemoveError("");}}>Cancel</button>
