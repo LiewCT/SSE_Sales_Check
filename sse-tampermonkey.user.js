@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SSE Discount, Stock, Code & Smart Search Highlight
 // @namespace    sse-discount
-// @version      3.6.2
+// @version      3.6.3
 // @description  Discount, stock warning, South City highlight, code difference, smart search highlighting, auto CASH dealer selection, review cart 10% price/total and credit refund price
 // @match        https://ssegroup.com.my/dealers/orders/new*
 // @match        https://www.ssegroup.com.my/dealers/orders/new*
@@ -688,19 +688,14 @@ function updateBranchHighlight(row,branch){
     branch === 'South City';
 
   [...row.children].forEach(cell=>{
-    const expected =
-      isSouthCity
-        ? 'rgb(255, 243, 205)'
-        : '';
-
-    if(
-      cell.style.backgroundColor !==
-      expected
-    ){
-      cell.style.backgroundColor =
-        isSouthCity
-          ? '#fff3cd'
-          : '';
+    if(isSouthCity){
+      cell.style.backgroundColor = '#fff3cd';
+      cell.style.fontSize = '16px';
+      cell.style.fontWeight = 'bold';
+    }else{
+      cell.style.backgroundColor = '';
+      cell.style.fontSize = '';
+      cell.style.fontWeight = '';
     }
   });
 }
