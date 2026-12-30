@@ -1550,7 +1550,7 @@ const playNotificationSound=useCallback(()=>{
     return (
       <StockRequestDetailPage
         apiBaseUrl={API_BASE_URL}
-        requestId={requestId}
+        requestIds={requestId}
         onBack={() => navigate("/stock-request")}
       />
     );
