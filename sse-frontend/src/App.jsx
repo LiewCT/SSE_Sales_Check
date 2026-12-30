@@ -5,6 +5,7 @@ import PwaInstallButton from "./PwaInstallButton";
 import CreditNoteReport from "./CreditNoteReport";
 import OpenInvoice from "./OpenInvoice";
 import StockRequestPage from "./StockRequestPage";
+import StockRequestDetailPage from "./StockRequestDetailPage";
 const API_BASE_URL = "https://sse-sales-check.onrender.com";
 // const API_BASE_URL = "http://localhost:5000";
 const APPROVALS_API_URL = `${API_BASE_URL}/approvals`;
@@ -33,6 +34,9 @@ const NINE_TECH_PATTERN=/9[\s_-]*tech\b/i;
 
 const getPageFromPath=()=>{
   const path=location.hash.slice(1)||location.pathname;
+  if (path.startsWith("/stockrequests/")) {
+    return "stock-request-detail";
+  }
   return path==="/credit-note-report"?"credit-note-report":path==="/open-invoice"?"open-invoice":path==="/mobile-scanner"?"mobile-scanner":path==="/stock-request"?"stock-request":"packaging";
 };
 const normalizeProductCode=value=>String(value||"").replace(/[\r\n\t]/g,"").trim().toUpperCase();
@@ -1529,6 +1533,21 @@ const playNotificationSound=useCallback(()=>{
 
   if(currentPage==="stock-request"){
     return <StockRequestPage apiBaseUrl={pageApiBaseUrl} onBack={()=>navigate("/",{apiBaseUrl:API_BASE_URL})}/>;
+  }
+
+  if (currentPage === "stock-request-detail") {
+    const requestId = location.hash
+      .slice(1)
+      .split("/")
+      .pop();
+  
+    return (
+      <StockRequestDetailPage
+        apiBaseUrl={API_BASE_URL}
+        requestId={requestId}
+        onBack={() => navigate("/stock-request")}
+      />
+    );
   }
 
   const trashGlowAlpha=(trashProximity*0.78).toFixed(3);
