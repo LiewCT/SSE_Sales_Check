@@ -1532,7 +1532,13 @@ const playNotificationSound=useCallback(()=>{
   }
 
   if(currentPage==="stock-request"){
-    return <StockRequestPage apiBaseUrl={pageApiBaseUrl} onBack={()=>navigate("/",{apiBaseUrl:API_BASE_URL})}/>;
+    return (
+      <StockRequestPage
+        apiBaseUrl={pageApiBaseUrl}
+        onBack={()=>navigate("/",{apiBaseUrl:API_BASE_URL})}
+        navigate={navigate}
+      />
+    );
   }
 
   if (currentPage === "stock-request-detail") {
