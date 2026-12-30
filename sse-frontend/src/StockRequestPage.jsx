@@ -264,7 +264,7 @@ function StockRequestDirection({direction,groups,onCheck}){
   );
 }
 
-export default function StockRequestPage({apiBaseUrl,onBack}){
+export default function StockRequestPage({apiBaseUrl,onBack,navigate}){
   const[sections,setSections]=useState(emptySections);
   const[showAiForecast,setShowAiForecast]=useState(false);
   const[reloadKey,setReloadKey]=useState(0);
@@ -303,22 +303,9 @@ export default function StockRequestPage({apiBaseUrl,onBack}){
   const renderState=(section,content)=>section.loading?<div className="stock-request-message">Loading requests...</div>:section.error?<div className="stock-request-message stock-request-error">{section.error}</div>:content;
   const closedRange=sections.Closed.dateStart&&sections.Closed.dateEnd?`${formatDate(sections.Closed.dateStart)} – ${formatDate(sections.Closed.dateEnd)}`:"Previous Sunday – this Saturday";
 
-  const openRequestDetails=async item=>{
-    if(!item.recordId)return;
-    const detailWindow = window.open("about:blank", "_blank");
-    if(!detailWindow){window.alert("Please allow pop-ups to check the stock request.");return;}
-    detailWindow.opener=null;
-    writeRequestTab(detailWindow,`Request ${item.number}`,`<main class="request-detail-page"><div class="request-detail-message">Loading request...</div></main>`);
-    try{
-      const response=await axios.get(`${apiBaseUrl}/stock-requests/${item.recordId}`);
-      const detail=response.data?.data;
-      if(!response.data?.status||!detail)throw new Error(response.data?.message||"Invalid request detail response.");
-      writeRequestTab(detailWindow,`Request ${detail.request_code||item.number}`,renderRequestDetail(detail,item.recordId));
-      setupRequestScanner(detailWindow,detail.records);
-    }catch(error){
-      const message=error.response?.data?.error||error.response?.data?.message||error.message||"Unable to load request details.";
-      writeRequestTab(detailWindow,"Request Detail Error",`<main class="request-detail-page"><div class="request-detail-message request-detail-error">${escapeHtml(message)}</div></main>`);
-    }
+  const openRequestDetails = item => {
+    if (!item.recordId) return;
+    navigate(`/stockrequests/${encodeURIComponent(item.recordId)}`);
   };
 
   return(
