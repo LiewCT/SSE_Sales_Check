@@ -1,40 +1,23 @@
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import "./StockRequestDetailPage.css";
 
 const normalizeScanCode = value =>
-  String(value || "").replace(/[\r\n\t]/g, "").trim().toUpperCase();
+  String(value || "")
+    .replace(/[\r\n\t]/g, "")
+    .trim()
+    .toUpperCase();
 
-const getRequestId = item =>
-  String(
-    item?.recordId ||
-    item?.requestId ||
-    item?.realRequestId ||
-    ""
-  ).trim();
-
-const getRequestLabel = item =>
-  String(
-    item?.number ||
-    item?.request_code ||
-    item?.requestCode ||
-    "Stock Request"
-  );
-
-const getRequestKey = (request, index) =>
-  `${getRequestId(request) || getRequestLabel(request)}-${index}`;
+const getQuantity = value =>
+  Math.max(0, Number(value) || 0);
 
 export default function StockRequestDetailPage({
   apiBaseUrl,
-  requestId,
-  requestIds,
-  requests,
-  branch,
-  direction,
-  status,
+  requestIds = [],
   onBack
 }) {
-  const [details, setDetails] = useState([]);
+  const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [scanned, setScanned] = useState({});
@@ -46,120 +29,73 @@ export default function StockRequestDetailPage({
 
   const inputRef = useRef(null);
 
-  // Support both old single-request and new multiple-request navigation.
-  const selectedRequests = useMemo(() => {
-    if (Array.isArray(requests) && requests.length > 0) {
-      return requests;
-    }
+  // Normalize and remove duplicate request IDs.
+  const ids = useMemo(() => {
+    const values = Array.isArray(requestIds)
+      ? requestIds
+      : String(requestIds || "").split(",");
 
-    if (Array.isArray(requestIds) && requestIds.length > 0) {
-      return requestIds.map(id =>
-        typeof id === "object"
-          ? id
-          : { recordId: String(id), number: String(id) }
-      );
-    }
+    return [...new Set(
+      values
+        .map(id => String(id).trim())
+        .filter(id => /^\d+$/.test(id))
+    )];
+  }, [requestIds]);
 
-    if (requestId) {
-      return [{
-        recordId: String(requestId),
-        number: String(requestId)
-      }];
-    }
-
-    return [];
-  }, [requests, requestIds, requestId]);
-
-  // Load all selected requests using their real system IDs.
+  // Fetch every request separately.
   useEffect(() => {
     let active = true;
 
-    const loadDetails = async () => {
+    const loadRequests = async () => {
+      setLoading(true);
+      setError("");
+      setRequests([]);
+      setScanned({});
+      setWrongCounts({});
+      setMessage({
+        text: "Ready to scan.",
+        type: ""
+      });
+
+      if (!ids.length) {
+        setError("No valid stock request IDs provided.");
+        setLoading(false);
+        return;
+      }
+
       try {
-        setLoading(true);
-        setError("");
-        setDetails([]);
-        setScanned({});
-        setWrongCounts({});
-        setMessage({
-          text: "Ready to scan.",
-          type: ""
-        });
-
-        if (!selectedRequests.length) {
-          throw new Error("No stock requests selected.");
-        }
-
-        const uniqueRequests = [
-          ...new Map(
-            selectedRequests
-              .map(item => [getRequestId(item), item])
-              .filter(([id]) => Boolean(id))
-          ).values()
-        ];
-
-        if (!uniqueRequests.length) {
-          throw new Error("No valid stock request IDs found.");
-        }
-
         const results = await Promise.all(
-          uniqueRequests.map(async (item, index) => {
-            const realId = getRequestId(item);
+          ids.map(async requestId => {
+            const response = await axios.get(
+              `${apiBaseUrl}/stock-requests/${encodeURIComponent(requestId)}`
+            );
 
-            try {
-              const response = await axios.get(
-                `${apiBaseUrl}/stock-requests/${encodeURIComponent(realId)}`
+            if (
+              !response.data?.status ||
+              !response.data?.data
+            ) {
+              throw new Error(
+                `Invalid response for request ${requestId}.`
               );
-
-              if (
-                !response.data?.status ||
-                !response.data?.data
-              ) {
-                throw new Error("Invalid stock request response.");
-              }
-
-              return {
-                key: getRequestKey(item, index),
-                realId,
-                label: getRequestLabel(item),
-                detail: response.data.data,
-                records: Array.isArray(response.data.data.records)
-                  ? response.data.data.records
-                  : [],
-                error: ""
-              };
-            } catch (err) {
-              return {
-                key: getRequestKey(item, index),
-                realId,
-                label: getRequestLabel(item),
-                detail: null,
-                records: [],
-                error:
-                  err.response?.data?.error ||
-                  err.response?.data?.message ||
-                  err.message ||
-                  "Unable to load request."
-              };
             }
+
+            return {
+              requestId,
+              detail: response.data.data
+            };
           })
         );
 
         if (active) {
-          setDetails(results);
-
-          const failed = results.filter(item => item.error);
-
-          if (failed.length) {
-            setError(
-              `${failed.length} of ${results.length} requests could not be loaded. Check the request sections below.`
-            );
-          }
+          setRequests(results);
         }
       } catch (err) {
         if (active) {
           setError(
-            err.message || "Unable to load stock requests."
+            err.response?.data?.error ||
+            err.response?.data?.message ||
+            err.message ||
+            "Unable to load stock requests."
           );
         }
       } finally {
@@ -169,34 +105,37 @@ export default function StockRequestDetailPage({
       }
     };
 
-    loadDetails();
+    loadRequests();
 
     return () => {
       active = false;
     };
-  }, [apiBaseUrl, selectedRequests]);
+  }, [apiBaseUrl, ids]);
 
-  // Combine products from every selected request.
+  // Build one combined product list while retaining request ownership.
   const entries = useMemo(() => {
-    return details.flatMap(request =>
-      request.records.map((record, index) => ({
-        key: `${request.key}-${index}`,
-        requestKey: request.key,
-        requestLabel: request.label,
-        requestId: request.realId,
-        index,
+    let globalIndex = 0;
+
+    return requests.flatMap(({ requestId, detail }, requestIndex) => {
+      const records = Array.isArray(detail.records)
+        ? detail.records
+        : [];
+
+      return records.map((record, recordIndex) => ({
+        index: globalIndex++,
+        requestIndex,
+        requestId,
+        recordIndex,
         code: normalizeScanCode(record.product_code),
         description:
           record.product_description ||
           record.product_name ||
           "-",
-        required: Math.max(
-          0,
-          Number(record.request_qty) || 0
-        )
-      }))
-    );
-  }, [details]);
+        required: getQuantity(record.request_qty),
+        record
+      }));
+    });
+  }, [requests]);
 
   const requiredTotal = entries.reduce(
     (total, entry) => total + entry.required,
@@ -205,22 +144,21 @@ export default function StockRequestDetailPage({
 
   const scannedTotal = entries.reduce(
     (total, entry) =>
-      total + (scanned[entry.key] || 0),
+      total + (scanned[entry.index] || 0),
     0
   );
 
-  const complete =
-    entries.length > 0 &&
-    entries.every(
-      entry =>
-        (scanned[entry.key] || 0) === entry.required
-    );
+  const complete = entries.every(
+    entry =>
+      (scanned[entry.index] || 0) === entry.required
+  );
 
   const showMessage = (text, type = "") => {
     setMessage({ text, type });
   };
 
-  // Scan against ALL selected requests.
+  // Scan across ALL requests.
+  // Matching product codes are checked in request order.
   const scanProduct = value => {
     const code = normalizeScanCode(value);
 
@@ -230,10 +168,7 @@ export default function StockRequestDetailPage({
     }
 
     if (!code) {
-      showMessage(
-        "Scan a product code first.",
-        "wrong"
-      );
+      showMessage("Scan a product code first.", "wrong");
       return;
     }
 
@@ -254,11 +189,9 @@ export default function StockRequestDetailPage({
       return;
     }
 
-    // If a product appears in multiple requests,
-    // fill the first request with outstanding quantity.
     const entry = matches.find(
       candidate =>
-        (scanned[candidate.key] || 0) <
+        (scanned[candidate.index] || 0) <
         candidate.required
     );
 
@@ -271,35 +204,42 @@ export default function StockRequestDetailPage({
       }));
 
       showMessage(
-        `Wrong quantity: ${code} is fully scanned across all selected requests.`,
+        `Wrong quantity: ${code} is already fully scanned across all requests.`,
         "wrong"
       );
-
       return;
     }
 
     const nextCount =
-      (scanned[entry.key] || 0) + 1;
+      (scanned[entry.index] || 0) + 1;
 
     const nextScanned = {
       ...scanned,
-      [entry.key]: nextCount
+      [entry.index]: nextCount
     };
 
     setScanned(nextScanned);
 
-    const nextComplete =
-      entries.length > 0 &&
-      entries.every(
-        candidate =>
-          (nextScanned[candidate.key] || 0) ===
-          candidate.required
-      );
+    const nextTotal = entries.reduce(
+      (total, candidate) =>
+        total + (nextScanned[candidate.index] || 0),
+      0
+    );
+
+    const nextComplete = entries.every(
+      candidate =>
+        (nextScanned[candidate.index] || 0) ===
+        candidate.required
+    );
+
+    const requestCode =
+      requests[entry.requestIndex]?.detail?.request_code ||
+      entry.requestId;
 
     showMessage(
       nextComplete
-        ? "All selected requests are fully matched."
-        : `${code}: ${nextCount} / ${entry.required} scanned (${entry.requestLabel}).`,
+        ? "All product codes and quantities across all requests match."
+        : `${code}: ${nextCount} / ${entry.required} scanned. Request ${requestCode}. Total: ${nextTotal} / ${requiredTotal}.`,
       "correct"
     );
   };
@@ -307,29 +247,29 @@ export default function StockRequestDetailPage({
   const resetScanner = () => {
     setScanned({});
     setWrongCounts({});
-
-    showMessage("All scan counts have been reset.");
+    showMessage("All request scan counts reset.");
 
     inputRef.current?.focus();
   };
 
   useEffect(() => {
-    if (!loading && details.length) {
+    if (!loading && !error) {
       inputRef.current?.focus();
     }
-  }, [loading, details]);
+  }, [loading, error]);
 
+  
   if (loading) {
     return (
       <main className="request-detail-page">
         <div className="request-detail-message">
-          Loading selected stock requests...
+          Loading {ids.length} stock request(s)...
         </div>
       </main>
     );
   }
 
-  if (!details.length) {
+  if (error) {
     return (
       <main className="request-detail-page">
         <button
@@ -340,19 +280,11 @@ export default function StockRequestDetailPage({
         </button>
 
         <div className="request-detail-message request-detail-error">
-          {error || "No stock requests found."}
+          {error}
         </div>
       </main>
     );
   }
-  const printUrls = details
-    .filter(request => request.detail)
-    .map(request => ({
-      label: request.label,
-      url: `https://ssegroup.com.my/stockrequests/${encodeURIComponent(
-        request.realId
-      )}/print?sortkey=product_code&sortorder=1`
-    }));
 
   return (
     <main className="request-detail-page">
@@ -366,32 +298,11 @@ export default function StockRequestDetailPage({
 
       <h1>Combined Stock Request Scanner</h1>
 
+      {/* Combined summary */}
       <section className="request-detail-summary">
         <div>
-          <span>Branch</span>
-          <strong>{branch || "Selected Branch"}</strong>
-        </div>
-
-        <div>
-          <span>Direction</span>
-          <strong>
-            {direction
-              ? direction.charAt(0).toUpperCase() +
-                direction.slice(1)
-              : "Both"}
-          </strong>
-        </div>
-
-        <div>
-          <span>Status</span>
-          <strong className="request-detail-status">
-            {status || "Selected Requests"}
-          </strong>
-        </div>
-
-        <div>
           <span>Total Requests</span>
-          <strong>{details.length}</strong>
+          <strong>{requests.length}</strong>
         </div>
 
         <div>
@@ -400,29 +311,20 @@ export default function StockRequestDetailPage({
         </div>
 
         <div>
-          <span>Overall Progress</span>
-          <strong>
-            {scannedTotal} / {requiredTotal}
-          </strong>
+          <span>Total Required Quantity</span>
+          <strong>{requiredTotal}</strong>
         </div>
       </section>
 
-      {error && (
-        <div className="request-detail-message request-detail-error">
-          {error}
-        </div>
-      )}
-
-      {/* COMBINED SCANNER */}
-
+      {/* Scanner */}
       <section className="request-scanner">
 
         <div className="request-scanner-top">
           <div>
-            <h2>Combined Product Scanner</h2>
+            <h2>Scan Products</h2>
             <p>
-              Scan products from any selected request.
-              The scanner checks all requests together.
+              Scan any product belonging to the selected requests.
+              Enter and Tab are accepted.
             </p>
           </div>
 
@@ -447,6 +349,7 @@ export default function StockRequestDetailPage({
             />
 
             <button
+              type="button"
               className="request-scan-submit"
               onClick={() =>
                 scanProduct(inputRef.current?.value)
@@ -456,6 +359,7 @@ export default function StockRequestDetailPage({
             </button>
 
             <button
+              type="button"
               className="request-scan-reset"
               onClick={resetScanner}
             >
@@ -464,7 +368,9 @@ export default function StockRequestDetailPage({
           </div>
         </div>
 
-        <div className={`request-scan-message ${message.type}`}>
+        <div
+          className={`request-scan-message ${message.type}`}
+        >
           {message.text}
         </div>
 
@@ -489,11 +395,11 @@ export default function StockRequestDetailPage({
           </div>
         </div>
 
-        {complete && (
-          <div className="request-scan-message correct">
-            All selected requests are completely matched!
-          </div>
-        )}
+        <div className="request-scan-message">
+          {complete
+            ? "All selected requests are fully matched."
+            : `${requiredTotal - scannedTotal} units remaining.`}
+        </div>
 
         {Object.keys(wrongCounts).length > 0 && (
           <div className="request-wrong-scans">
@@ -513,13 +419,10 @@ export default function StockRequestDetailPage({
 
       </section>
 
-      {/* INDIVIDUAL REQUEST SECTIONS */}
-
-      <h2>Individual Stock Requests</h2>
-
-      {details.map(request => {
+      {/* Separate products by original request */}
+      {requests.map(({ requestId, detail }, requestIndex) => {
         const requestEntries = entries.filter(
-          entry => entry.requestKey === request.key
+          entry => entry.requestIndex === requestIndex
         );
 
         const requestRequired = requestEntries.reduce(
@@ -529,62 +432,53 @@ export default function StockRequestDetailPage({
 
         const requestScanned = requestEntries.reduce(
           (total, entry) =>
-            total + (scanned[entry.key] || 0),
+            total + (scanned[entry.index] || 0),
           0
         );
 
+        const requestComplete = requestEntries.every(
+          entry =>
+            (scanned[entry.index] || 0) === entry.required
+        );
+
+        const printUrl =
+          `https://ssegroup.com.my/stockrequests/${encodeURIComponent(requestId)}/print?sortkey=product_code&sortorder=1`;
+
         return (
           <section
-            className="request-detail-table-wrap"
-            key={request.key}
-            style={{ marginBottom: "20px" }}
+            key={requestId}
+            className="request-combined-section"
           >
 
-            <div style={{ padding: "16px" }}>
-              <h2 style={{ margin: "0 0 8px" }}>
-                {request.label}
-              </h2>
+            <div className="request-combined-header">
+              <div>
+                <h2>
+                  Request {detail.request_code || requestId}
+                </h2>
 
-              {request.detail && (
-                <>
-                  <p>
-                    <strong>Real Request ID:</strong>{" "}
-                    {request.realId}
-                  </p>
+                <p>
+                  {detail.request_branch_name}
+                  {" → "}
+                  {detail.request_from_branch_name}
+                </p>
 
-                  <p>
-                    <strong>Request Code:</strong>{" "}
-                    {request.detail.request_code ||
-                      request.label}
-                  </p>
+                <p>
+                  Status: {detail.request_status}
+                </p>
+              </div>
 
-                  <p>
-                    <strong>Branch:</strong>{" "}
-                    {request.detail.request_branch_name || "-"}
-                    {" → "}
-                    {request.detail.request_from_branch_name || "-"}
-                  </p>
+              <div className="request-combined-progress">
+                <strong>
+                  {requestScanned} / {requestRequired}
+                </strong>
 
-                  <p>
-                    <strong>Status:</strong>{" "}
-                    {request.detail.request_status || "-"}
-                  </p>
-                </>
-              )}
-
-              {request.error && (
-                <div className="request-detail-message request-detail-error">
-                  {request.error}
-                </div>
-              )}
-
-              <p>
-                <strong>Scan Progress:</strong>{" "}
-                {requestScanned} / {requestRequired}
-              </p>
+                <span>
+                  {requestComplete ? "Matched" : "In Progress"}
+                </span>
+              </div>
             </div>
 
-            {request.detail && (
+            <div className="request-detail-table-wrap">
               <table>
                 <thead>
                   <tr>
@@ -607,16 +501,16 @@ export default function StockRequestDetailPage({
                   ) : (
                     requestEntries.map(entry => {
                       const count =
-                        scanned[entry.key] || 0;
+                        scanned[entry.index] || 0;
 
                       const matched =
                         count === entry.required;
 
                       return (
-                        <tr key={entry.key}>
-                          <td>{entry.index + 1}</td>
+                        <tr key={entry.index}>
+                          <td>{entry.recordIndex + 1}</td>
 
-                          <td>{entry.code}</td>
+                          <td>{entry.code || "-"}</td>
 
                           <td>{entry.description}</td>
 
@@ -632,15 +526,15 @@ export default function StockRequestDetailPage({
                                 matched
                                   ? "matched"
                                   : count > 0
-                                  ? "counting"
-                                  : "pending"
+                                    ? "counting"
+                                    : "pending"
                               }
                             >
                               {matched
                                 ? "Matched"
                                 : count > 0
-                                ? "Counting"
-                                : "Pending"}
+                                  ? "Counting"
+                                  : "Pending"}
                             </span>
                           </td>
                         </tr>
@@ -649,49 +543,47 @@ export default function StockRequestDetailPage({
                   )}
                 </tbody>
               </table>
-            )}
+            </div>
 
-            {request.detail && (
-              <div className="request-print-actions">
-                <a
-                  className="request-print-button"
-                  href={`https://ssegroup.com.my/stockrequests/${encodeURIComponent(
-                    request.realId
-                  )}/print?sortkey=product_code&sortorder=1`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Print {request.label}
-                </a>
-              </div>
-            )}
+            <footer className="request-print-actions">
+              <a
+                className="request-print-button"
+                href={printUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Print Request A4
+              </a>
+            </footer>
 
           </section>
         );
       })}
 
-      {/* PRINT ALL */}
-
+      {/* Print all original requests */}
       <footer className="request-print-actions">
-        {printUrls.length > 0 && (
-          <button
-            type="button"
-            className="request-print-button"
-            onClick={() => {
-              printUrls.forEach(item => {
-                window.open(
-                  item.url,
-                  "_blank",
-                  "noopener,noreferrer"
-                );
-              });
-            }}
-          >
-            Print All Requests ({printUrls.length})
-          </button>
-        )}
+        <button
+          type="button"
+          className="request-print-button"
+          onClick={() => {
+            requests.forEach(({ requestId }) => {
+              const url =
+                `https://ssegroup.com.my/stockrequests/${encodeURIComponent(requestId)}/print?sortkey=product_code&sortorder=1`;
+
+              window.open(url, "_blank", "noopener,noreferrer");
+            });
+          }}
+        >
+          Print All Requests
+        </button>
       </footer>
 
     </main>
   );
 }
+
+
+
+
+
+  
