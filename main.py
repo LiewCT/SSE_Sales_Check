@@ -832,6 +832,49 @@ def open_invoices():
         app.logger.exception("Packaging database error")
         return jsonify({"error":"Packaging status database error.","details":str(error)}),500
 
+@app.route("/stock-requests/<int:request_id>/update",methods=["PUT"])
+def update_stock_request(request_id):
+    body=request.get_json(silent=True)
+    if not isinstance(body,dict):return jsonify({"error":"JSON body is required."}),400
+
+    next_status=str(body.get("request_status","")).strip().title()
+    if next_status not in("Approved","Closed"):
+        return jsonify({"error":"request_status must be Approved or Closed."}),400
+
+    session=build_sse_session()
+    headers=build_sse_headers("https://ssegroup.com.my/requests")
+    headers.update({"Content-Type":"application/json","Accept":"application/json, text/plain, */*"})
+
+    try:
+        response=session.get(f"{SSE_REQUEST_DETAIL_URL}/{request_id}",headers=headers,timeout=REQUEST_TIMEOUT_SECONDS)
+        detail=parse_sse_json_response(response).get("data",{})
+        if not isinstance(detail,dict):
+            return jsonify({"error":"Invalid stock request details."}),502
+
+        current_status=str(detail.get("request_status","")).strip().title()
+        transitions={"New":"Approved","Approved":"Closed"}
+
+        if current_status==next_status:
+            return jsonify({"status":True,"request_id":request_id,"request_status":next_status,"message":f"Request is already {next_status}."})
+
+        if transitions.get(current_status)!=next_status:
+            return jsonify({"error":f"Cannot change request status from {current_status} to {next_status}."}),409
+
+        payload={"requested_branch_remark":"","request_status":next_status}
+        response=session.put(f"{SSE_REQUEST_DETAIL_URL}/{request_id}/update",headers=headers,json=payload,timeout=REQUEST_TIMEOUT_SECONDS)
+        data=parse_sse_json_response(response)
+
+        if not response_status_is_success(data):
+            return jsonify({"error":data.get("message") if isinstance(data,dict) and data.get("message") else "SSE rejected the stock request update."}),502
+
+        return jsonify({"status":True,"request_id":request_id,"previous_status":current_status,"request_status":next_status,"message":f"Stock request successfully {next_status.lower()}.","sse_response":data})
+
+    except PermissionError as error:
+        return jsonify({"error":str(error)}),401
+    except(requests.RequestException,RuntimeError,TypeError,ValueError) as error:
+        app.logger.exception("SSE stock request update failed")
+        return jsonify({"error":"Unable to confirm the stock request update. Refresh before retrying.","details":str(error)}),502
+
 initialize_database()
 
 if __name__=="__main__":app.run(host="0.0.0.0",port=5000)

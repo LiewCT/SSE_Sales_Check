@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import "./StockRequestDetailPage.css";
@@ -14,7 +13,8 @@ const getQuantity = value =>
 
 export default function StockRequestDetailPage({
   apiBaseUrl,
-  requestIds = [],
+  requestIds,
+  requestId,
   onBack
 }) {
   const [requests, setRequests] = useState([]);
@@ -22,6 +22,11 @@ export default function StockRequestDetailPage({
   const [error, setError] = useState("");
   const [scanned, setScanned] = useState({});
   const [wrongCounts, setWrongCounts] = useState({});
+  const [updatingRequests,setUpdatingRequests]=useState({});
+  const [updatedRequests,setUpdatedRequests]=useState({});
+  const [requestErrors,setRequestErrors]=useState({});
+  const pendingRequestsRef=useRef(new Set());
+  const loadVersionRef=useRef(0);
   const [message, setMessage] = useState({
     text: "Ready to scan.",
     type: ""
@@ -30,21 +35,22 @@ export default function StockRequestDetailPage({
   const inputRef = useRef(null);
 
   // Normalize and remove duplicate request IDs.
+  const requestKey=String(requestIds??requestId??"");
   const ids = useMemo(() => {
-    const values = Array.isArray(requestIds)
-      ? requestIds
-      : String(requestIds || "").split(",");
+    const values=requestKey.split(",");
 
     return [...new Set(
       values
         .map(id => String(id).trim())
         .filter(id => /^\d+$/.test(id))
     )];
-  }, [requestIds]);
+  }, [requestKey]);
 
   // Fetch every request separately.
   useEffect(() => {
     let active = true;
+    loadVersionRef.current++;
+    pendingRequestsRef.current.clear();
 
     const loadRequests = async () => {
       setLoading(true);
@@ -52,6 +58,9 @@ export default function StockRequestDetailPage({
       setRequests([]);
       setScanned({});
       setWrongCounts({});
+      setUpdatingRequests({});
+      setUpdatedRequests({});
+      setRequestErrors({});
       setMessage({
         text: "Ready to scan.",
         type: ""
@@ -109,6 +118,7 @@ export default function StockRequestDetailPage({
 
     return () => {
       active = false;
+      loadVersionRef.current++;
     };
   }, [apiBaseUrl, ids]);
 
@@ -244,10 +254,38 @@ export default function StockRequestDetailPage({
     );
   };
 
+  const updateRequestStatus=async(requestId,currentStatus)=>{
+    const status=String(currentStatus||"").trim().toLowerCase();
+    const nextStatus=status==="new"?"Approved":status==="approved"?"Closed":null;
+    const requestEntries=entries.filter(entry=>entry.requestId===requestId);
+    if(!nextStatus||pendingRequestsRef.current.has(requestId)||updatedRequests[requestId]||!requestEntries.length||!requestEntries.every(entry=>(scanned[entry.index]||0)===entry.required))return;
+    const version=loadVersionRef.current;
+    pendingRequestsRef.current.add(requestId);
+    setUpdatingRequests(prev=>({...prev,[requestId]:true}));
+    setRequestErrors(prev=>({...prev,[requestId]:""}));
+    try{
+      const response=await axios.put(
+        `${apiBaseUrl}/stock-requests/${encodeURIComponent(requestId)}/update`,
+        {requested_branch_remark:"",request_status:nextStatus}
+      );
+      if(response.data?.status===false||response.data?.success===false||response.data?.error||String(response.headers?.["content-type"]||"").includes("text/html"))throw new Error(response.data?.message||"The server did not confirm the status update.");
+      if(version===loadVersionRef.current)setUpdatedRequests(prev=>({...prev,[requestId]:nextStatus}));
+    }catch(error){
+      if(version===loadVersionRef.current)setRequestErrors(prev=>({...prev,[requestId]:error.response?.data?.error||error.response?.data?.message||error.message||"Unable to update request."}));
+    }finally{
+      if(version===loadVersionRef.current){
+        pendingRequestsRef.current.delete(requestId);
+        setUpdatingRequests(prev=>({...prev,[requestId]:false}));
+        inputRef.current?.focus();
+      }
+    }
+  };
+
   const resetScanner = () => {
-    setScanned({});
+    if(pendingRequestsRef.current.size)return;
+    setScanned(Object.fromEntries(entries.filter(entry=>updatedRequests[entry.requestId]).map(entry=>[entry.index,entry.required])));
     setWrongCounts({});
-    showMessage("All request scan counts reset.");
+    showMessage("Unsubmitted request scan counts reset.");
 
     inputRef.current?.focus();
   };
@@ -361,6 +399,7 @@ export default function StockRequestDetailPage({
             <button
               type="button"
               className="request-scan-reset"
+              disabled={Object.values(updatingRequests).some(Boolean)}
               onClick={resetScanner}
             >
               Reset
@@ -436,10 +475,14 @@ export default function StockRequestDetailPage({
           0
         );
 
-        const requestComplete = requestEntries.every(
+        const requestComplete = requestEntries.length>0&&requestEntries.every(
           entry =>
             (scanned[entry.index] || 0) === entry.required
         );
+
+        const originalStatus=String(detail.request_status||"").trim().toLowerCase();
+        const canUpdate=["new","approved"].includes(originalStatus);
+        const actionLabel=originalStatus==="new"?"Approve":"Close";
 
         const printUrl =
           `https://ssegroup.com.my/stockrequests/${encodeURIComponent(requestId)}/print?sortkey=product_code&sortorder=1`;
@@ -463,7 +506,7 @@ export default function StockRequestDetailPage({
                 </p>
 
                 <p>
-                  Status: {detail.request_status}
+                  Status: {updatedRequests[requestId]||detail.request_status}
                 </p>
               </div>
 
@@ -545,7 +588,13 @@ export default function StockRequestDetailPage({
               </table>
             </div>
 
+            {requestErrors[requestId]&&<div className="request-action-error" role="alert">{requestErrors[requestId]}</div>}
             <footer className="request-print-actions">
+              {requestComplete&&canUpdate&&(
+                <button type="button" className="request-approve-button" disabled={updatingRequests[requestId]||Boolean(updatedRequests[requestId])} onClick={()=>updateRequestStatus(requestId,detail.request_status)}>
+                  {updatingRequests[requestId]?"Updating...":updatedRequests[requestId]?`✓ ${updatedRequests[requestId]}`:actionLabel}
+                </button>
+              )}
               <a
                 className="request-print-button"
                 href={printUrl}
@@ -581,9 +630,3 @@ export default function StockRequestDetailPage({
     </main>
   );
 }
-
-
-
-
-
-  

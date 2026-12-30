@@ -1,4 +1,3 @@
-
 * {
   box-sizing: border-box;
 }
@@ -494,3 +493,10 @@
     width: 100%;
   }
 }
+/* Individual request approval and closing */
+.request-print-actions{gap:10px;flex-wrap:wrap}
+.request-approve-button{padding:11px 20px;border:0;border-radius:8px;background:#16a34a;color:#fff;font-size:14px;font-weight:800;cursor:pointer;text-align:center}
+.request-approve-button:hover:not(:disabled){background:#15803d}
+.request-approve-button:disabled,.request-scan-reset:disabled{opacity:.65;cursor:default}
+.request-action-error{margin-top:12px;padding:10px 12px;border-radius:8px;background:#fee2e2;color:#b91c1c;font-size:13px;font-weight:700;overflow-wrap:anywhere}
+@media(max-width:720px){.request-approve-button{width:100%}}
